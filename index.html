@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Neon Particle Flow</title>
+  <style>
+    :root { color-scheme: dark; }
+    html, body { margin: 0; height: 100%; background: #0a0a0f; overflow: hidden; }
+    canvas { display: block; }
+    .hint {
+      position: fixed; inset: auto 0 20px 0;
+      display: flex; justify-content: center; pointer-events: none;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      color: #9aa; font-size: 14px; letter-spacing: .2px;
+      text-shadow: 0 0 8px rgba(0,255,255,.2);
+    }
+  </style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div class="hint">Move your mouse / tap to stir the flow — press <kbd>Space</kbd> to toggle trails</div>
+<script>
+(() => {
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d');
+  let w, h, dpr;
+  const resize = () => {
+    dpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
+    w = canvas.width = Math.floor(innerWidth * dpr);
+    h = canvas.height = Math.floor(innerHeight * dpr);
+    canvas.style.width = innerWidth + 'px';
+    canvas.style.height = innerHeight + 'px';
+  };
+  addEventListener('resize', resize, { passive: true });
+  resize();
+
+  const TAU = Math.PI * 2;
+
+  // Mouse / touch influence
+  const mouse = { x: w/2, y: h/2, vx: 0, vy: 0, down: false };
+  let lastMouseX = mouse.x, lastMouseY = mouse.y;
+
+  const onMove = (x, y) => {
+    mouse.vx = x * dpr - lastMouseX;
+    mouse.vy = y * dpr - lastMouseY;
+    lastMouseX = mouse.x = x * dpr;
+    lastMouseY = mouse.y = y * dpr;
+  };
+  addEventListener('mousemove', e => onMove(e.clientX, e.clientY), { passive: true });
+  addEventListener('touchmove', e => {
+    const t = e.touches[0];
+    if (t) onMove(t.clientX, t.clientY);
+  }, { passive: true });
+  addEventListener('mousedown', () => mouse.down = true);
+  addEventListener('mouseup',   () => mouse.down = false);
+  addEventListener('touchstart', () => mouse.down = true, { passive: true });
+  addEventListener('touchend',   () => mouse.down = false, { passive: true });
+
+  // Flow field (curl-ish noise via layered sines for speed)
+  const field = {
+    t: 0,
+    z: Math.random() * 1000,
+    sample(x, y) {
+      const s = 0.0018, s2 = 0.0009;
+      const n1 = Math.sin(x * s + this.z) + Math.cos(y * s - this.z);
+      const n2 = Math.sin(y * s2 + x * s2 * .3 + this.z * .7);
+      const angle = n1 * 1.2 + n2 * 1.4;
+      return angle;
+    }
+  };
+
+  // Particles
+  const PCOUNT = Math.floor((w * h) / (12000 * dpr));
+  const particles = Array.from({ length: PCOUNT }, () => ({
+    x: Math.random() * w,
+    y: Math.random() * h,
+    vx: 0, vy: 0,
+    life: 0,
+    maxLife: 300 + Math.random() * 400,
+    hueOffset: Math.random() * 360
+  }));
+
+  let hue = 180;
+  let trails = true;
+
+  addEventListener('keydown', (e) => {
+    if (e.code === 'Space') trails = !trails;
+    if (e.key === 'r') resetParticles();
+  });
+
+  function resetParticles() {
+    particles.forEach(p => {
+      p.x = Math.random() * w;
+      p.y = Math.random() * h;
+      p.vx = p.vy = 0;
+      p.life = 0;
+      p.maxLife = 300 + Math.random() * 400;
+    });
+  }
+
+  function step() {
+    // Fade or clear
+    if (trails) {
+      ctx.globalCompositeOperation = 'destination-out';
+      ctx.fillStyle = 'rgba(10,10,15,0.08)';
+      ctx.fillRect(0, 0, w, h);
+      ctx.globalCompositeOperation = 'lighter';
+    } else {
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.fillStyle = '#0a0a0f';
+      ctx.fillRect(0, 0, w, h);
+      ctx.globalCompositeOperation = 'lighter';
+    }
+
+    // Animate hue slowly
+    hue = (hue + 0.2) % 360;
+    field.z += 0.0025;
+
+    const mx = mouse.x, my = mouse.y;
+    const attractPower = mouse.down ? 0.35 : 0.12;
+    const maxSpeed = mouse.down ? 3.2 * dpr : 2.2 * dpr;
+
+    for (const p of particles) {
+      // Flow field force
+      const a = field.sample(p.x, p.y);
+      p.vx += Math.cos(a) * 0.08 * dpr;
+      p.vy += Math.sin(a) * 0.08 * dpr;
+
+      // Mouse attraction / swirl
+      const dx = mx - p.x;
+      const dy = my - p.y;
+      const dist2 = dx*dx + dy*dy + 1;
+      const inv = 1 / Math.sqrt(dist2);
+      const fx = dx * inv * attractPower;
+      const fy = dy * inv * attractPower;
+
+      // Tangential swirl component
+      const tx = -fy * 0.35;
+      const ty =  fx * 0.35;
+
+      p.vx += fx + tx + mouse.vx * 0.002;
+      p.vy += fy + ty + mouse.vy * 0.002;
+
+      // Limit speed
+      const sp = Math.hypot(p.vx, p.vy);
+      if (sp > maxSpeed) {
+        p.vx = (p.vx / sp) * maxSpeed;
+        p.vy = (p.vy / sp) * maxSpeed;
+      }
+
+      // Move
+      const oldX = p.x, oldY = p.y;
+      p.x += p.vx;
+      p.y += p.vy;
+
+      // Wrap edges
+      if (p.x < 0) p.x += w; else if (p.x > w) p.x -= w;
+      if (p.y < 0) p.y += h; else if (p.y > h) p.y -= h;
+
+      // Draw trail segment
+      const lifeRatio = p.life / p.maxLife;
+      const alpha = 0.3 + 0.7 * (1 - lifeRatio);
+      const lineWidth = 0.6 + 1.6 * (1 - lifeRatio) * dpr;
+      const thisHue = (hue + p.hueOffset) % 360;
+
+      ctx.beginPath();
+      ctx.moveTo(oldX, oldY);
+      ctx.lineTo(p.x, p.y);
+      ctx.lineWidth = lineWidth;
+      ctx.strokeStyle = `hsla(${thisHue}, 95%, 65%, ${alpha})`;
+      ctx.stroke();
+
+      // Age / respawn
+      p.life++;
+      if (p.life > p.maxLife) {
+        p.x = Math.random() * w;
+        p.y = Math.random() * h;
+        p.vx = p.vy = 0;
+        p.life = 0;
+        p.maxLife = 300 + Math.random() * 400;
+        p.hueOffset = Math.random() * 360;
+      }
+    }
+
+    requestAnimationFrame(step);
+    // light bloom overlay
+    ctx.globalCompositeOperation = 'soft-light';
+    ctx.fillStyle = 'rgba(255,255,255,0.02)';
+    ctx.fillRect(0, 0, w, h);
+    ctx.globalCompositeOperation = 'lighter';
+  }
+
+  // Prime background
+  ctx.fillStyle = '#0a0a0f';
+  ctx.fillRect(0, 0, w, h);
+  step();
+})();
+</script>
+</body>
+</html>
